@@ -30,7 +30,9 @@ See [Technical details](docs/TECHNICAL.md) for behavior and compatibility checks
 
 ## References
 
-Inspired by [NoProcessLassoNag](https://github.com/grandprixgp/NoProcessLassoNag).
+Inspired by [NoProcessLassoNag](https://github.com/sb0sse/NoProcessLassoNag).
+
+Thanks to [sb0sse](https://github.com/sb0sse) [grandprixgp](https://github.com/grandprixgp) for mentioning this project.
 
 ## License
 
