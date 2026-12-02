@@ -12,13 +12,16 @@ if (-not $release) { throw 'Published release unavailable.' }
 $tag = $release.tag_name
 if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?$') { throw 'Expected a published versioned release.' }
 $name = "ProcessLasso-NoNag-$tag.zip"
+$assets = @($release.assets | Where-Object { $_.name -ceq $name })
+if ($assets.Count -ne 1) { throw 'Published DLL package unavailable or ambiguous.' }
+$digest = $assets[0].PSObject.Properties['digest']
+if (-not $digest -or $digest.Value -cnotmatch '^sha256:([a-f0-9]{64})$') { throw 'Published package SHA-256 digest unavailable or invalid.' }
+$expected = $Matches[1]
 $null = [IO.Directory]::CreateDirectory($Directory)
-& gh release download $tag --repo $Repository --pattern $name --pattern SHA256SUMS.txt --dir $Directory
-if ($LASTEXITCODE -ne 0) { throw 'Published DLL package or checksum unavailable. Publish the first DLL release before enabling scheduled checks.' }
+& gh release download $tag --repo $Repository --pattern $name --dir $Directory
+if ($LASTEXITCODE -ne 0) { throw 'Published DLL package download failed.' }
 $archive = Join-Path $Directory $name
-$checksum = [IO.File]::ReadAllText((Join-Path $Directory 'SHA256SUMS.txt'))
-$expected = [regex]::Match($checksum,'(?m)^([a-f0-9]{64})  '+[regex]::Escape($name)+'\r?$')
-if (-not $expected.Success -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected.Groups[1].Value) { throw 'Published package checksum mismatch.' }
+if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) { throw 'Published package checksum mismatch.' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::OpenRead($archive)
 try {

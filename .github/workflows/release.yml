@@ -67,5 +67,5 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
           $archive = Join-Path $PWD "dist/ProcessLasso-NoNag-$env:RELEASE_TAG.zip"
-          gh release create $env:RELEASE_TAG $archive dist/SHA256SUMS.txt --verify-tag --draft --title $env:RELEASE_TAG --generate-notes
+          gh release create $env:RELEASE_TAG $archive --verify-tag --draft --title $env:RELEASE_TAG --generate-notes
           if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed.' }

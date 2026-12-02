@@ -48,6 +48,4 @@ try {
         } finally { $inputStream.Dispose(); $memory.Dispose() }
     }
 } finally { $zip.Dispose() }
-$checksum = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($archive) + "`n"
-[IO.File]::WriteAllText((Join-Path $output 'SHA256SUMS.txt'),$checksum,[Text.UTF8Encoding]::new($false))
 Write-Output $archive

@@ -22,7 +22,7 @@ Update the manual README row with the Process Lasso version only after testing t
 
 ## Draft release
 
-Run **Draft release** from Actions with the chosen tag. It builds/tests the DLL and attaches a ZIP and `SHA256SUMS.txt` to a draft. Review and publish manually. Before releasing a replacement DLL, add the previous release's DLL hash to `src/known-files.json`.
+Run **Draft release** from Actions with the chosen tag. It builds/tests the DLL and attaches a ZIP to a draft. Review and publish manually. Before releasing a replacement DLL, add the previous release's DLL hash to `src/known-files.json`.
 
 For a local package:
 
