@@ -1,5 +1,4 @@
 import argparse
-import collections
 import hashlib
 import importlib.metadata
 import json
@@ -14,93 +13,8 @@ import tempfile
 
 import pefile
 import capstone
-from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_REG_RIP
-from pe_image import Image, Inconclusive, canonical, digest, resource_roles, write_json
-
-
-def imported(image, instruction):
-    if instruction.mnemonic not in ('call', 'jmp') or not instruction.operands:
-        return None
-    operand = instruction.operands[0]
-    if operand.type == X86_OP_MEM and operand.mem.base == X86_REG_RIP:
-        return image.imports.get(instruction.address + instruction.size + operand.mem.disp)
-    return None
-
-
-def argument(instructions, index, names, address=False):
-    for instruction in reversed(instructions[max(0, index-24):index]):
-        if instruction.mnemonic == 'call':
-            break
-        if not {instruction.reg_name(r) for r in instruction.regs_access()[1]}.intersection(names):
-            continue
-        if instruction.mnemonic == 'mov' and instruction.operands[1].type == X86_OP_IMM:
-            return instruction.operands[1].imm
-        if address and instruction.mnemonic == 'lea' and instruction.operands[1].type == X86_OP_MEM and instruction.operands[1].mem.base == X86_REG_RIP:
-            return instruction.address + instruction.size + instruction.operands[1].mem.disp
-        break
-    raise Inconclusive('dialog-argument-unresolved')
-
-
-def fingerprint(image, instructions):
-    return digest(canonical(image.normalize(instructions)))
-
-
-def structure(image, resources):
-    dialogs = []
-    decoded = {}
-    for bounds in image.functions:
-        start, end = bounds
-        instructions = list(image.md.disasm(image.pe.get_data(start, end-start), image.base+start))
-        decoded[bounds] = instructions
-        for index, instruction in enumerate(instructions):
-            if imported(image, instruction) != 'DialogBoxParamW':
-                continue
-            try:
-                template = argument(instructions, index, {'rdx', 'edx', 'dx', 'dl'})
-            except Inconclusive:
-                continue
-            if template in (0xc3, 0x13bf):
-                callback = argument(instructions, index, {'r9', 'r9d'}, address=True)
-                dialogs.append((template, bounds, index, digest(canonical(image.normalize_callback(callback)))))
-    reminders = [d for d in dialogs if d[0] == 0xc3]
-    offers = [d for d in dialogs if d[0] == 0x13bf]
-    if len(reminders) != 3 or len(offers) != 2:
-        raise Inconclusive('dialog-route-count-changed')
-    direct_callers = collections.defaultdict(list)
-    for instructions in decoded.values():
-        for index, instruction in enumerate(instructions):
-            if instruction.mnemonic == 'call' and instruction.operands[0].type == X86_OP_IMM:
-                direct_callers[instruction.operands[0].imm].append((instructions, index))
-    helpers = []
-    for dialog in reminders:
-        callers = []
-        try:
-            for instructions, index in direct_callers[image.base+dialog[1][0]]:
-                body = argument(instructions, index, {'r8', 'r8d', 'r8w', 'r8b'})
-                callers.append({'Body':body, 'Context':fingerprint(image, instructions[max(0,index-7):index+3])})
-        except Inconclusive:
-            continue
-        if {caller['Body'] for caller in callers} == {0x291, 0x1ce}:
-            helpers.append((dialog, callers))
-    if len(helpers) != 1:
-        raise Inconclusive('reminder-helper-unresolved')
-    helper_dialog, callers = helpers[0]
-    helper = helper_dialog[1]
-    resource_pe = pefile.PE(data=resources.read_bytes())
-    if resource_pe.FILE_HEADER.Machine != 0x8664:
-        raise Inconclusive('resources-not-x64')
-    dialog_ids = {name.id for kind in resource_pe.DIRECTORY_ENTRY_RESOURCE.entries if kind.id == 5 for name in kind.directory.entries}
-    if not {0xc3, 0xc9, 0x13bf}.issubset(dialog_ids):
-        raise Inconclusive('required-dialog-resource-missing')
-    return {
-        'Resources': resource_roles(resources, image.version),
-        'ReminderHelper': fingerprint(image, decoded[helper]),
-        'ReminderCallback': helper_dialog[3],
-        'OtherReminderRoutes': sorted(fingerprint(image,decoded[b][max(0,i-7):i+3])+callback for _,b,i,callback in reminders if b != helper),
-        'OfferCallbacks': sorted(d[3] for d in offers),
-        'OfferRoutes': sorted(fingerprint(image, decoded[b][max(0,i-7):i+3]) for _,b,i,_ in offers),
-        'ReminderCallers': sorted(callers, key=lambda c:(c['Body'],c['Context'])),
-    }
+from pe_image import Image, Inconclusive, digest, write_json
+from dialog_contract import extract
 
 
 def verify_imports(image, dll):
@@ -149,15 +63,17 @@ def loader_check(exe, dll, image, slots, build):
 def check(exe, resources, dll, build, reference):
     image = Image(exe)
     slots = verify_imports(image, dll)
-    actual = structure(image, resources)
-    if actual not in [entry['Structure'] for entry in reference['References']]:
-        raise Inconclusive('dialog-structure-or-resources-changed')
+    if reference.get('Schema') != 2:
+        raise ValueError('Expected dialog contract reference schema 2')
+    actual = extract(image, resources, reference['TextOperations'])
+    if actual['Resources'] not in reference['ResourceRoles']:
+        raise Inconclusive('dialog-resource-role-changed')
     loader_check(exe, dll, image, slots, build)
     runner = pathlib.Path(__file__).parents[1]/'tests/Test-Native.ps1'
     result = subprocess.run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',str(runner),'-BuildDirectory',str(build),'-DllPath',str(dll),'-ResourcePaths',str(resources)], capture_output=True, text=True, timeout=90)
     if result.returncode:
         raise Inconclusive('native-dialog-or-forwarding-test-failed')
-    return {'Status':'pass','Reason':'Selected DLL imports, dialog structures, loader hook and native behavior verified.'}
+    return {'Status':'pass','Reason':'Selected DLL imports, dialog contracts, loader hook and native behavior verified.', 'Details':actual}
 
 
 def main():
@@ -172,9 +88,12 @@ def main():
         image = Image(args.exe)
         if args.expected_source_hash != digest(image.data):
             raise ValueError('Reference recording requires the reviewed original SHA-256')
-        reference = json.loads(args.reference.read_text()) if args.reference.exists() else {'Schema':1,'References':[]}
-        entry = {'Version':image.version,'SourceHash':digest(image.data),'Structure':structure(image,args.resources)}
-        reference['References'] = [r for r in reference['References'] if r['SourceHash'] != entry['SourceHash']] + [entry]
+        reference = json.loads(args.reference.read_text())
+        if reference.get('Schema') != 2:
+            raise ValueError('Expected dialog contract reference schema 2')
+        roles = extract(image, args.resources, reference['TextOperations'])['Resources']
+        if roles not in reference['ResourceRoles']:
+            reference['ResourceRoles'].append(roles)
         write_json(args.reference, reference)
         return 0
     try:
@@ -184,7 +103,7 @@ def main():
     except Exception as error:
         result = {'Status':'error','Reason':f'Compatibility check failed ({type(error).__name__}).'}
     result.update({'ExecutableHash':digest(args.exe.read_bytes()),'DllHash':digest(args.dll.read_bytes()),
-                   'CheckerRevision':hashlib.sha256(pathlib.Path(__file__).read_bytes()+pathlib.Path(__file__).with_name('pe_image.py').read_bytes()+args.reference.read_bytes()).hexdigest(),
+                   'CheckerRevision':hashlib.sha256(pathlib.Path(__file__).read_bytes()+pathlib.Path(__file__).with_name('pe_image.py').read_bytes()+pathlib.Path(__file__).with_name('dialog_contract.py').read_bytes()+args.reference.read_bytes()).hexdigest(),
                    'SourceRevision':os.environ.get('GITHUB_SHA','local'),
                    'Environment':{'Windows':platform.platform(),'Python':platform.python_version(),'pefile':pefile.__version__,
                                   'capstone':importlib.metadata.version('capstone'),'CapstoneBinding':capstone.__version__}})

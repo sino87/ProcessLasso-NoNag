@@ -90,7 +90,7 @@ class PublicationTests(unittest.TestCase):
             if len(revisions) == 1:
                 saved = self.state_path.read_bytes()
         expected = hashlib.sha256(b''.join((ROOT/'scripts'/name).read_bytes() for name in (
-            'check_compatibility.py', 'pe_image.py', 'compatibility-reference.json',
+            'check_compatibility.py', 'pe_image.py', 'dialog_contract.py', 'compatibility-reference.json',
         ))).hexdigest()
         self.assertEqual(revisions, [expected, expected])
         self.assertEqual(len(self.messages), 1)

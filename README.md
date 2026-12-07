@@ -7,7 +7,7 @@ Requires x64 Process Lasso and Windows PowerShell 5.1.
 | Check | Last checked version |
 |---|---|
 | Automated Compatibility Check | Process Lasso 19.1.0.46 x64 |
-| Manual Check | Process Lasso 19.1.0.46 x64 |
+| Manual Check | Process Lasso 19.2.0.40 x64 |
 
 ## Usage
 

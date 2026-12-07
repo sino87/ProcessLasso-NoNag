@@ -1,44 +1,39 @@
 # Technical details
 
-## DLL behavior
+## How the DLL works
 
-Process Lasso loads the local `version.dll`. NoNag forwards Windows VERSION calls to the System32 DLL and hooks `ProcessLasso.exe`'s `DialogBoxParamW` import in memory. Other process names receive VERSION forwarding only.
+Process Lasso loads `version.dll` from its installation folder. NoNag uses this DLL to intercept `DialogBoxParamW`, the Windows function that opens dialog windows. It checks the dialog resource and parameters to identify purchase and discount reminders before they appear.
 
-`DllMain` installs the hook without loading another DLL or waiting for a worker. VERSION forwarding is resolved on first use. Calls from another DLL's initialization routine have not been tested.
+Windows VERSION functions are forwarded to the original DLL in System32. Feature restrictions and activation continue to use Process Lasso's own behavior. Matching reminders opened with `/nag` are also suppressed.
 
-Suppression requires a callback in the main EXE and a matching dialog resource in a `pl_rsrc_*.dll` in the same directory:
+The dialog filter is implemented in [dialog_hook.cpp](../native/dialog_hook.cpp).
 
-| Dialog | Additional condition | Result |
-|---|---|---|
-| `0xC3` | Readable reminder record and text pointer, body `0x291`, nonnegative delay | Suppress |
-| `0x13BF` | No additional conditions | Suppress |
-| Other calls | Includes body `0x1CE` (feature unavailable) | Forward unchanged |
+## Installation and backups
 
-Matching dialogs opened with `/nag` are also suppressed. Licensing, activation and feature restrictions are unchanged.
+The CLI accepts a Bitsum-signed x64 EXE or a recognized legacy patch with its matching backup. It verifies the supplied DLL against its manifest. Future signed EXEs can be accepted without adding their hashes to a version list.
 
-## Installation and migration
+Migration from v0.1.1 and earlier requires the matching `ProcessLasso-Original.exe`. If an official update leaves a backup from a known older version, the CLI removes that backup and keeps the updated EXE. Unknown DLLs and unknown or newer backups block the operation.
 
-The CLI requires a valid Bitsum-signed x64 executable or a legacy patched executable with an exact registered hash. A new hash alone does not block a future signed version.
+If the GUI is running, the CLI closes and restarts it when replacing files. The core engine continues running. If a file operation fails, the CLI attempts to restore the previous files. If recovery is incomplete, it reports a temporary directory to keep for recovery and skips automatic restart.
 
-Legacy EXEs and previous DLLs are identified by hashes in `src/known-files.json`. The supplied DLL is checked against its distribution manifest.
+File handling is implemented in [NoNag.psm1](../src/NoNag.psm1).
 
-Migration from v0.1.1 and earlier requires the matching `ProcessLasso-Original.exe`. Verified older backups left by a Process Lasso update are removed without replacing the newer EXE. An unknown DLL or an unknown/newer backup is left untouched and blocks the operation.
+## Automated compatibility checks
 
-File changes use a directory lock, staging, atomic replacement and rollback. If recovery is incomplete, keep the reported temporary directory; automatic restart is blocked. Only the GUI is closed; the core engine keeps running.
+GitHub Actions downloads the official Process Lasso installer and the latest published NoNag DLL. After checking signatures and checksums, it verifies:
 
-`Enabled` means the DLL is installed. It does not confirm suppression in the running application.
+- The EXE can load the DLL and install the dialog hook.
+- Reminder dialogs use the identifiers, parameters and resource content that NoNag expects.
+- The DLL suppresses reminders, preserves other dialogs and forwards Windows VERSION functions correctly in the test program.
 
-## Automated checks
+Changes to drawing code, register allocation or temporary stack positions can pass when the reminder conditions still hold.
 
-The workflow verifies official installer checksums and Bitsum signatures, then tests the latest published NoNag DLL with the extracted x64 EXE and English resources. It checks:
+| Result | Meaning |
+|---|---|
+| `pass` | The automated checks succeeded. |
+| `review` | A change needs analysis, or a compatibility test did not succeed. |
+| `error` | A download, signature check or check tool failed. |
 
-1. Required VERSION exports and imports.
-2. Dialog code, call arguments, record layout and resource roles against reviewed structural fingerprints.
-3. DLL loading and import hooks in an EXE copy stopped before application entry. Application TLS callbacks require review and are not allowed to run.
-4. Native dialog and VERSION forwarding tests with the extracted resources.
+A published-DLL check that passes updates the README's automated check row. Normal launch, tray redisplay and startup behavior are checked manually and recorded in the manual check row.
 
-An EXE hash change alone does not fail compatibility. Unrecognized structures or control flow produce `review`; acquisition, signature or tooling failures produce `error`. These checks cover reviewed dialog paths and still require manual application testing.
-
-Only a successful published-release check updates the automated README row. Development results are not published. Discord notifications are deduplicated, and failed deliveries are retried. Reports contain hashes, release and environment details; vendor binaries are not uploaded.
-
-See [Development and testing](https://github.com/sino87/ProcessLasso-NoNag/blob/master/docs/TESTING.md) for build and release steps.
+See [Development and testing](TESTING.md) for build, test and release steps.

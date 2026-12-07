@@ -6,7 +6,7 @@ import struct
 
 import pefile
 from capstone import Cs, CS_ARCH_X86, CS_MODE_64, CS_GRP_CALL, CS_GRP_JUMP
-from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG, X86_REG_RIP, X86_REG_RSP, X86_REG_RBP, X86_REG_EBX, X86_REG_ECX, X86_REG_RBX, X86_REG_RCX, X86_REG_RDX
+from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG, X86_REG_RIP, X86_REG_RSP, X86_REG_RBP
 
 MAX_SIZE = 32 * 1024 * 1024
 
@@ -34,14 +34,64 @@ def read_bytes(path):
     return path.read_bytes()
 
 
+def dialog_role(raw):
+    position = 0
+
+    def take(fmt):
+        nonlocal position
+        size = struct.calcsize(fmt)
+        if position+size > len(raw):
+            raise Inconclusive('dialog-resource-truncated')
+        value = struct.unpack_from(fmt, raw, position)
+        position += size
+        return value
+
+    def label():
+        first, = take('<H')
+        if first == 0xffff:
+            return ['ordinal', take('<H')[0]]
+        units = []
+        while first:
+            units.append(first)
+            first, = take('<H')
+        return ['text', b''.join(struct.pack('<H', unit) for unit in units).decode('utf-16-le')]
+
+    extended = raw[:4] == b'\x01\x00\xff\xff'
+    if extended:
+        _, _, _, _, style, count, _, _, _, _ = take('<HHIIIHhhhh')
+    else:
+        style, _, count, _, _, _, _ = take('<IIHhhhh')
+    menu, window, title = label(), label(), label()
+    if style & 0x40:
+        take('<HHBB' if extended else '<H')
+        label()
+    controls = []
+    for _ in range(count):
+        position = (position+3) & ~3
+        fields = take('<IIIhhhhI' if extended else '<IIhhhhH')
+        control_id = fields[-1]
+        control_class, caption = label(), label()
+        extra, = take('<H')
+        if position+extra > len(raw):
+            raise Inconclusive('dialog-resource-truncated')
+        position += extra
+        controls.append([control_id, control_class, caption])
+    return [menu, window, title, sorted(controls, key=repr)]
+
+
 def resource_roles(path,version):
     pe = pefile.PE(data=read_bytes(path))
     info=pe.VS_FIXEDFILEINFO[0]
     actual='.'.join(map(str,(info.FileVersionMS>>16,info.FileVersionMS&65535,info.FileVersionLS>>16,info.FileVersionLS&65535)))
     if actual!=version: raise Inconclusive('resource-version-mismatch')
     roles = {}
+    dialogs = []
     for kind in pe.DIRECTORY_ENTRY_RESOURCE.entries:
         for name in kind.directory.entries:
+            if kind.id == 5 and name.id in (0xc3, 0x13bf):
+                for lang in name.directory.entries:
+                    data = lang.data.struct
+                    dialogs.append([name.id, lang.id, dialog_role(pe.get_data(data.OffsetToData, data.Size))])
             if (kind.id, name.id) not in ((6, 0x291 // 16 + 1), (5, 0x13BF)):
                 continue
             entries = []
@@ -62,6 +112,9 @@ def resource_roles(path,version):
             roles['reminder' if kind.id == 6 else 'offer'] = digest(canonical(sorted(set(entries))))
     if set(roles) != {'reminder', 'offer'}:
         raise Inconclusive('resource-roles-missing')
+    if {entry[0] for entry in dialogs} != {0xc3, 0x13bf}:
+        raise Inconclusive('required-dialog-resource-missing')
+    roles['dialogs'] = digest(canonical(sorted(dialogs, key=repr)))
     return roles
 
 
@@ -105,57 +158,6 @@ class Image:
             except UnicodeError:
                 pass
         return None
-
-    def normalize_callback(self, address):
-        start, end = self.function(address)
-        if address != self.base+start or not self.executable(address):
-            raise Inconclusive('dialog-callback-unresolved')
-        instructions = list(self.md.disasm(self.pe.get_data(start, end-start), address))
-        tables = []
-        for index, jump in enumerate(instructions):
-            if tables and jump.address >= tables[0][1]:
-                break
-            if jump.mnemonic != 'jmp' or jump.operands[0].type == X86_OP_IMM:
-                continue
-            if index < 5:
-                raise Inconclusive('callback-indirect-jump-requires-review')
-            compare, guard, base, load, add = instructions[index-5:index]
-            if not (
-                compare.mnemonic == 'cmp' and compare.operands[0].type == X86_OP_REG and compare.operands[0].reg == X86_REG_EBX
-                and compare.operands[1].type == X86_OP_IMM and 0 <= compare.operands[1].imm < 256
-                and guard.mnemonic == 'ja' and guard.operands[0].type == X86_OP_IMM
-                and base.mnemonic == 'lea' and base.operands[0].type == X86_OP_REG and base.operands[0].reg == X86_REG_RDX
-                and base.operands[1].type == X86_OP_MEM and base.operands[1].mem.base == X86_REG_RIP
-                and base.address+base.size+base.operands[1].mem.disp == self.base
-                and load.mnemonic == 'mov' and load.operands[0].type == X86_OP_REG and load.operands[0].reg == X86_REG_ECX
-                and load.operands[1].type == X86_OP_MEM and load.operands[1].size == 4
-                and load.operands[1].mem.base == X86_REG_RDX and load.operands[1].mem.index == X86_REG_RBX
-                and load.operands[1].mem.scale == 4
-                and add.mnemonic == 'add' and add.operands[0].type == X86_OP_REG and add.operands[1].type == X86_OP_REG
-                and add.operands[0].reg == X86_REG_RCX and add.operands[1].reg == X86_REG_RDX
-                and jump.operands[0].type == X86_OP_REG and jump.operands[0].reg == X86_REG_RCX
-            ):
-                raise Inconclusive('callback-indirect-jump-requires-review')
-            table = load.operands[1].mem.disp
-            count = compare.operands[1].imm+1
-            if table < jump.address+jump.size-self.base or table+count*4 != end or tables:
-                raise Inconclusive('callback-switch-layout-requires-review')
-            raw = self.pe.get_data(table, count*4)
-            if len(raw) != count*4:
-                raise Inconclusive('callback-switch-table-incomplete')
-            targets = [self.base+value for value in struct.unpack('<'+'I'*count, raw)]
-            tables.append((load.address, self.base+table, targets))
-        if tables:
-            instructions = [ins for ins in instructions if ins.address < tables[0][1]]
-        positions = {ins.address:index for index, ins in enumerate(instructions)}
-        tokens = self.normalize(instructions)
-        for load, table, targets in tables:
-            if any(target not in positions for target in targets):
-                raise Inconclusive('callback-switch-target-invalid')
-            if any(ins.address < table < ins.address+ins.size for ins in instructions):
-                raise Inconclusive('callback-switch-overlaps-code')
-            tokens[positions[load]][1][1][1] = ['image-switch', 'rdx', 'rbx', 4, [positions[target] for target in targets]]
-        return tokens
 
     def normalize(self, instructions):
         positions = {ins.address: i for i, ins in enumerate(instructions)}

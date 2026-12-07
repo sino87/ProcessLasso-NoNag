@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 
 function Get-CheckerRevision {
     $content = [Collections.Generic.List[byte]]::new()
-    foreach ($name in @('check_compatibility.py', 'pe_image.py', 'compatibility-reference.json')) {
+    foreach ($name in @('check_compatibility.py', 'pe_image.py', 'dialog_contract.py', 'compatibility-reference.json')) {
         $content.AddRange([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot $name)))
     }
     $sha = [Security.Cryptography.SHA256]::Create()

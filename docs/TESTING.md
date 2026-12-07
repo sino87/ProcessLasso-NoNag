@@ -1,6 +1,8 @@
 # Development and testing
 
-Requires MSVC x64 with CMake, the Windows SDK, Python 3.12 and Windows PowerShell 5.1.
+## Build and test
+
+Requires MSVC x64, CMake, the Windows SDK, Python 3.12 and Windows PowerShell 5.1.
 
 ```powershell
 python -m pip install --only-binary=:all: --require-hashes -r scripts/analysis-requirements.txt
@@ -12,31 +14,41 @@ python -m unittest discover -s tests -p 'test_*.py'
 ./tests/Test-Package.ps1
 ```
 
-Native tests use self-authored dialog resources. To include local vendor fixtures, set `NONAG_FIXTURE_ROOT` to a directory containing version-named folders, each with `ProcessLasso.exe` and `pl_rsrc_english.dll`. These tests also check deliberately incompatible copies. Do not commit vendor binaries.
+To also test official files stored locally, set `NONAG_FIXTURE_ROOT` to a directory containing version-named folders, each with `ProcessLasso.exe` and `pl_rsrc_english.dll`. Keep these files outside the repository.
 
-## Manual check
+## Manual checks
 
-Use an installation where the original purchase reminder can be reproduced. Check Enable/Disable, legacy migration and DLL upgrades, then normal launch, tray redisplay, startup launch, process-list updates, settings and feature messages. Check administrator cancellation, GUI cancellation, restart and Process Lasso updates. Choose a test environment appropriate for your installation.
+Test the intended NoNag build on an installation where the original purchase reminder appears.
 
-Update the manual README row with the Process Lasso version only after testing the actual NoNag build. Record the NoNag build and DLL hash separately.
+- Check Enable/Disable and GUI restart, migration from legacy patches and upgrades from previous DLLs.
+- Cancel the UAC prompt or, if prompted, decline force-closing the GUI. Check that the files are preserved in both cases.
+- Check normal launch, tray redisplay, startup launch, process-list updates, saved settings and feature-restriction messages.
+- Check behavior after an official Process Lasso update.
 
-## Draft release
+Record the Process Lasso version, NoNag build and DLL hash. Update the README's manual check row after these checks.
 
-Run **Draft release** from Actions with the chosen tag. It builds/tests the DLL and attaches a ZIP to a draft. Review and publish manually. Before releasing a replacement DLL, add the previous release's DLL hash to `src/known-files.json`.
+## Create a release
 
-For a local package:
+1. When replacing a released DLL, add its hash to `src/known-files.json` so existing installations can be upgraded.
+2. Run **Draft release** in GitHub Actions with the chosen tag.
+3. Review the draft and ZIP, then publish the release.
+
+To create a local development ZIP:
 
 ```powershell
 ./scripts/Build-Native.ps1
 ./scripts/Build-Release.ps1 -Tag development
 ```
 
-For a release build, use the chosen tag with `Build-Native.ps1 -BuildId` and `Build-Release.ps1 -Tag`.
+For a release build, pass the same release tag to `Build-Native.ps1 -BuildId` and `Build-Release.ps1 -Tag`.
 
-## Upstream checks
+## Run compatibility checks
 
-Before the first DLL release, run **Upstream compatibility check** manually with `development_build` enabled. Results are retained without README updates or Discord notifications.
+Run **Upstream compatibility check** in GitHub Actions.
 
-After publishing the first DLL release, run the default check once. Then set the repository Actions variable `DLL_CHECKS_ENABLED` to `true` to enable the daily 09:17 JST check. Keep the existing `DISCORD_WEBHOOK_URL` secret. The check job has read-only repository access; only the publication job can update README/state and access the webhook.
+- To check the published DLL and update the README, leave `development_build` off and `publish_results` on.
+- To check the development DLL, turn `development_build` on. Its results are saved without README updates or Discord notifications.
 
-After reviewing changed dialog code, update the checker as needed and record the new structure with `check_compatibility.py --record-reference --expected-source-hash <reviewed SHA-256>` and the usual file arguments. Reference recording is a maintainer operation; scheduled checks never change the reference.
+Set the repository Actions variable `DLL_CHECKS_ENABLED` to `true` to enable daily checks at 09:17 JST. Store the Discord webhook URL in the Actions secret `DISCORD_WEBHOOK_URL`.
+
+When a check requires analysis, download its report artifact and inspect the reported dialog calls or resources. Use `python scripts/check_compatibility.py --help` for local checks and reference registration. Register reviewed resource changes with `--record-reference --expected-source-hash <reviewed SHA-256>`. Text-operation summaries in `compatibility-reference.json` also require code review before updating.
